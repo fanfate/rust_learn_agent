@@ -1,8 +1,8 @@
 # plan_v1_1.md · V1 阶段 1 结账（可观测 + 可重复）
 
 > 建立：2026-11-12　｜　范围：`plan_v1.md` §3 阶段 1
-> 基线（实测 2026-11-20）：`cargo test` **54 passed**（tool 43 / agent 8 / model 3）· `cargo clippy --all-targets` **0 warning** · `cargo fmt --check` **clean**
-> HEAD `63eb05e`；未提交：`M src/log.rs`、`M src/main.rs`、`?? examples/`、本文件。
+> 基线（实测 2026-12-04）：`cargo test` **54 passed**（tool 43 / agent 8 / model 3）· `cargo clippy --all-targets` **0 warning** · `cargo fmt --check` **clean**
+> 阶段 1 已结账：代码 HEAD `84f0ea3` + 本次提交（REPL + 历史回滚不变量 + 本文件）。
 > 本文件只记「阶段 1 已发生的事实」+「下一阶段的设计定稿」。路线与判据仍在 `plan_v1.md`，不重复。
 
 ---
@@ -18,9 +18,11 @@
 | 5 | 真跑验收（16 步 / 21 次调用跑通） | ✅ | `data/session-20261120-174022.430.log`（§1.5） |
 | 6 | 验收入口移出库（库内不再有 `println!`） | ✅ | `examples/check_new.rs`（35 行） |
 | 7 | 日志会话化：一会话一文件 + 时钟统一 UTC | ✅ | `log::session_log_path()`（`log.rs:158`） |
-| 8 | REPL 回路 | ⬜ 未做 | 见 §4 #1 |
+| 8 | `Agent<'a, C>` 抽象（§3 落地） | ✅ | `agent.rs:18` 四字段 / `:26` `new` / `:37` `run` / `:51` `run_inner` / `:184` `reset` |
+| 9 | REPL 回路（`/` 分流 · 大小写不敏感 · 未知命令不执行） | ✅ | `main.rs:25` `repl()` / `:70` `read_blocking()` |
+| 10 | 历史形状不变量（`run()` 失败回滚到 `mark`） | ✅ 顺带 | `agent.rs:43-47` |
 
-**验收判据对照**（`plan_v1.md` §3 的四条机械判据）：本阶段达成「可观测」（`Usage`/`RunReport`）与「可重复」（离线测试），REPL 属于「可交互」，仍未开始。
+**验收判据对照**（`plan_v1.md` §3 的四条机械判据）：本阶段达成「可观测」（`Usage`/`RunReport`）、「可重复」（离线 8 条用例）、「可交互」（REPL 多轮实测 5 轮）。**阶段 1 结账。**
 
 ---
 
@@ -69,17 +71,17 @@ pub trait LlmClient {
 
 ### 1.3 截断处理
 
-- `is_truncated` 只提取一次（`agent.rs:73`），两个分支都要，但**含义不同**：
+- `is_truncated` 只提取一次（`agent.rs:98`），两个分支都要，但**含义不同**：
   - 无 `tool_calls` ⇒ 回答被切了 ⇒ 不能宣称"任务完成"；
-  - 有 `tool_calls` ⇒ 参数可能是半截 JSON ⇒ **不执行**，回一条 `Error` tool 消息让模型重发（`agent.rs:90`）。
-- `total_info()` 三终态（`agent.rs:162`）：`finished && !truncated` / `truncated` / `!finished`。
+  - 有 `tool_calls` ⇒ 参数可能是半截 JSON ⇒ **不执行**，回一条 `Error` tool 消息让模型重发（`agent.rs:115`）。
+- `total_info()` 三终态（`agent.rs:203`）：`finished && !truncated` / `truncated` / `!finished`。
 - 副产品：截断时 `executed` 保持 0 而 `requested` 照常累加 ⇒ **`requested > executed` 成为「本次被截断跳过」的诊断信号**，不必新增字段。
 - 参考（实测 pi `bundle/chunks/chunk-VEJDBY3O.js`）：`message.stopReason === "length"` 时走 `failToolCallsFromTruncatedMessage`，一个都不执行，文案 `"...arguments may be truncated. Re-issue the tool call with complete arguments."`。
 - 参考（实测 pi `chunk-MMDXLZVS.js`）：`length` 有**两种成因**，用 `isRecoverableLength = stopReason==="length" && maxOutput>0 && usage.output < maxOutput` 区分 —— 输出没撞上限 ⇒ 是**上下文溢出** ⇒ 压缩后重试一次。**我们当前不具备该判据**：`ChatRequest` 一个采样参数都不发，`maxOutput` 对我们未知。
 
 ### 1.4 修掉的真 bug：最后一条 assistant 消息没进历史
 
-原代码在 `tool_calls.is_empty()` 分支里 `break` 早于 `messages.push(...)`，导致模型最后那句回答**从不进入对话历史**。REPL 一做就会撞上「第二轮历史断头」。现在 `messages.push(resp.choices.swap_remove(0).message)` 在 `break` 之前（`agent.rs:81`）。
+原代码在 `tool_calls.is_empty()` 分支里 `break` 早于 `messages.push(...)`，导致模型最后那句回答**从不进入对话历史**。REPL 一做就会撞上「第二轮历史断头」。现在 `messages.push(resp.choices.swap_remove(0).message)` 在 `break` 之前（`agent.rs:106`）。
 
 ### 1.5 真跑验收（2026-11-20，`cargo run --example check_new`）
 
@@ -102,25 +104,50 @@ prompt 76679 tok (cached 72960), completion 5751 tok (reasoning 2243).
 
 **由真数据得出的判据修正**：`cached / prompt = 95%` ⇒ 阶段 2 裁剪的主收益是「防溢出」而非「省钱」，主判据不能用 token 降幅（见 §4 #10）。
 
+### 1.6 多轮实测（2026-12-04，REPL 连跑 5 轮）
+
+| 轮 | 任务 | 步 | 工具 | prompt | cached |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 你能为我做什么 | 1 | 0 | 1082 | 0 |
+| 2 | 看下沙箱下有什么文件 | 6 | 5 | 10078 | 8960 |
+| 3 | 同上 | 4 | 3 | 11213 | 9472 |
+| 4 | 同上 | 9 | 8 | 13052 | 11776 |
+| 5 | 同上 | 3 | 2 | 10322 | 7808 |
+
+1. **`cached` 跨轮单调上升 0 → 11776** ⇒ 命中前缀缓存的是前几轮历史 ⇒ `Agent.messages` 的多轮传递**实测成立**。
+2. **`prompt` 是「本轮各步之和」，不是上下文大小**（每步都重发完整上下文再累加）。要看真实上下文曲线必须用**每步** usage；`RunReport.usage` 已有该数据，`total_info()` 只打总和 ⇒ 峰值一行可得：`r.usage.iter().flatten().map(|u| u.prompt_tokens).max()`。
+3. **同一任务连跑 4 次，模型每次都重新探索**（工具调用 5/3/8/2，无一次说「上一轮已看过」）⇒ **推断**（4 样本，非结论）：模型不怎么复用旧历史 ⇒ 阶段 2 裁剪的「信息损失」可能小于预期。检验法：裁完再跑同一任务，看步数 / 工具数是否变化。
+
+### 1.7 平台坑（实测 Windows 控制台）
+
+| 现象 | 事实 |
+| --- | --- |
+| **Ctrl-D 不是 EOF** | 只显示 `^D`，`read_line` 不返回 0。EOF 是 **Ctrl-Z + 回车**（或 stdin 重定向读完）⇒ `None => break` 只在管道 / 重定向下生效，**交互终端里 `/exit` 才是主出口** |
+| **Ctrl-C 杀进程** | `cargo run` 报 `exit code: 0xc000013a`（`STATUS_CONTROL_C_EXIT`）。`Logger::Drop` 不会执行（Drop 跑不到信号终止路径）⇒ 日志缺「未正常结束」那行 |
+| **但日志尾部不丢** | `log.rs:24` 的 `file: Option<File>` 是**无缓冲裸 `File`**，`writeln!` 直落 OS。若写成 `BufWriter<File>` 就会丢 |
+| **未知命令曾被执行** | 修前输 `/Q`（大写）落进任务分支 ⇒ **一次真实 API 调用 + 122B 垃圾日志**。现规则：`/` 开头一律命令，未知只报错不执行 |
+
 ---
 
 ## 2. 现状事实（供后续引用）
 
 | 项 | 值 |
 | --- | --- |
-| `src/*.rs` 行数 | 2724（`agent 592` / `tool 1310` / `model 452` / `log 163` / `llm 91` / `config 96` / `main 14` / `lib 6`）＋ `examples/check_new.rs` 35 |
-| `run_agent` 签名 | `agent.rs:18`：`<C: LlmClient>(client: &mut C, task, max_steps, sink, sandbox_root) -> Result<RunReport>` |
+| `src/*.rs` 行数 | 2830（`agent 633` / `tool 1310` / `model 452` / `log 163` / `llm 91` / `config 96` / `main 79` / `lib 6`）＋ `examples/check_new.rs` 35 = 2865 |
+| `Agent<'a, C>` | `agent.rs:18`，四字段（全私有）：`client: &'a mut C` / `messages` / `tools` / `tool_exec`；`new` `:26` · `run` `:37` · `run_inner` `:51` · `reset` `:184` |
+| `run_agent` 签名 | `agent.rs:189`，一行 wrapper：`Agent::new(client, root)?.run(task, max_steps, sink).await`（`examples/check_new.rs` 用） |
 | `RunReport` | `model.rs:393`，6 字段：`steps` / `tool_calls_requested` / `tool_calls_executed` / `finished` / `finish_reason` / `usage: Vec<Option<Usage>>` |
-| `is_truncated` | `agent.rs:73`（run 内）/ `:162`（`total_info` 内重新判断，因为 `finish_reason` 已被 `take()` 走） |
-| `#[cfg(test)]` | `agent.rs:215` / `tool.rs:685` / `model.rs:402` |
-| `main.rs` | 14 行，**空壳**（只剩 `Config::from_env` + `println!`，其余注释掉）—— 等 REPL 填 |
+| `is_truncated` | `agent.rs:98`（run 内）/ `:203`（`total_info` 内重新判断，因为 `finish_reason` 已被 `take()` 走） |
+| `#[cfg(test)]` | `agent.rs:256` / `tool.rs:685` / `model.rs:402` |
+| `main.rs` | 79 行：`main`（setup）+ `repl()`（`/` 分流）+ `read_blocking()`（`print!` 后必须 `flush`，`n == 0` ⇒ `None`）；`MAX_STEPS = 50` 为 const，不开 REPL 命令 |
 | 验收入口 | `cargo run --example check_new`（`examples/check_new.rs`，含两条硬编码任务） |
 | 日志路径 | `log::session_log_path()`（`log.rs:158`）⇒ `data/session-<UTC时间戳>.log`，一会话一文件 |
 | `Logger.start_wall` | `Option<DateTime<Utc>>`（`log.rs:26`）。原为 `SystemTime`；实测 chrono 0.4.45 `datetime/mod.rs:1931` 的 `From<SystemTime>` 内部是 `timestamp_opt(..).unwrap()` ⇒ 换掉后少两次转换、少一个 panic 点 |
+| `Logger::Drop` | `log.rs:142`，`start_at.is_some()` 时打「未正常结束，启动于 …」⇒ 失败轮退出 `run()` 时**当轮**打印（§3.5 定稿） |
 
 ---
 
-## 3. 设计定稿（未落地）：`Agent<'a, C>`
+## 3. 设计定稿（已落地）：`Agent<'a, C>`
 
 ### 3.1 为什么是「抽象一层」而不是「给 `run_agent` 加参数」
 
@@ -130,7 +157,7 @@ prompt 76679 tok (cached 72960), completion 5751 tok (reasoning 2243).
 let mut messages = vec![system_prompt, user_task];   // 会话级
 let tools = ToolKind::tools();                       // 会话级（恒定）
 let tool_exec = Executor::new(sandbox_root)?;        // 会话级 ← 里面还带 clear_tmp
-let mut logger = Logger::get_logger(sink)?;          // 会话级？见 §3.5
+let mut logger = Logger::get_logger(sink)?;          // 会话级？→ §3.5 已定：留在 run 内
 ```
 
 判据：**跨 run 必须活着的进字段，每 run 重算的留局部变量**。按此只有 `RunReport` 应留在 `run()` 内。
@@ -139,20 +166,22 @@ let mut logger = Logger::get_logger(sink)?;          // 会话级？见 §3.5
 
 ```rust
 pub struct Agent<'a, C: LlmClient> {
-    client: &'a mut C,
-    messages: Vec<Message>,
+    client: &'a mut C,          // 四字段全私有
+    messages: Vec<Message>,     // [0] = System，`reset()` 只保留它
     tools: Vec<WireTool>,
-    tool_exec: Executor,
+    tool_exec: Executor,        // clear_tmp 在 new() 里 = 只跑一次
 }
 
 impl<'a, C: LlmClient> Agent<'a, C> {
-    pub fn new(client: &'a mut C, sandbox_root: &Path) -> anyhow::Result<Self>   // clear_tmp 在这里
-    pub async fn run(&mut self, task: &str, max_steps: usize, sink: &LogSink)
-        -> anyhow::Result<RunReport>
+    pub fn new(client: &'a mut C, root: &Path) -> anyhow::Result<Self>
+    pub async fn run(&mut self, task: &str, max_steps: usize, sink: &LogSink<'_>)
+        -> anyhow::Result<RunReport>        // push User + mark + 调 run_inner + 失败回滚
+    async fn run_inner(&mut self, ...) -> anyhow::Result<RunReport>
+    pub fn reset(&mut self)                 // messages.truncate(1)
 }
 ```
 
-`run_agent` 退化成一行 wrapper（8 条用例先只改调用点，断言体不动）。
+`run_agent` 退化成一行 wrapper（8 条用例只改调用点，断言体没动）。
 
 顺手消灭的三件事：① `clear_tmp` 的 bug 变成**不可能**（构造 = 一次，不是"挪到进程启动"）；② `messages` 天然多轮；③ `tools` 只构造一次。
 
@@ -173,20 +202,23 @@ opencode 分三层（**deepwiki 口径，二手**）：`Session`（API + inbox �
 
 **结论：层数 = 功能数。** 他们多出来的层，正是我们「触发条件式不做」的那些功能（extension、compaction、durable store、steering）。我们需要的正好是两家**中间那层**，且合并成一个 struct。
 
-### 3.4 三条直接照抄的决定
+### 3.4 四条直接照抄 / 补齐的决定
 
 1. **循环保持函数，状态才进 struct**。`finished` / `run_report` / `step` 这些 run-local 变量不许进字段，否则 struct 会成杂物间。
 2. **System message 是 `messages[0]` 的一部分，重置时只保留它**。实测 pi `reset()`：`let baseline = getCurrentSystemMessage(this._state.messages)` ⇒ 此前的「隐式空则塞 System」与「单独 `initial_messages()`」两个候选都不选。
 3. **`continue()` 是独立入口**，不是「问模型你完成了吗」。实测 pi 的 `continue()` 要求最后一条是 assistant，否则抛错。我们的「外部判据决定再跑一轮」将来照此形状做。
+4. **历史形状不变量**：`run()` 成功与失败必须留下**同一种形状**的历史。`run()` 记 `let mark = self.messages.len()`，`run_inner` 返回 `Err` 时 `self.messages.truncate(mark)`（`agent.rs:43-47`）。理由不是洁癖：失败若发生在上下文溢出 400 之后，坏历史会留在 `messages` 里 ⇒ 之后**每一轮都 400**，会话废掉；而且 `/retry` 会把同一任务叠到半坏历史上。单次 run 时进程一退就没了，**这个不变量只有 REPL 能触达**。
 
-### 3.5 待定：`Logger` 归属
+### 3.5 定稿：`Logger` 归属
 
-`log.rs:42` 用 `.append(true)` ⇒ 文件可跨 run 累加；但 `start_at` / `start_wall` 是 **per-Logger** 字段，`end_timer()` 在 `TaskResult` 时清空 ⇒ 每轮时间戳从 `[+0.000s]` 重新开始。
+`log.rs:42` 用 `.append(true)` ⇒ 文件可跨 run 累加；`start_at` / `start_wall` 是 **per-Logger** 字段，`end_timer()` 在 `TaskResult` 时清空。
 
-- Logger 留在 `run()` ⇒ 读日志看不出「这一轮在会话里的位置」
-- Logger 进 struct ⇒ 必须决定语义：每轮归零 / 会话累计 + 本轮 offset
+**定为「留在 `run()` 内」**：实测 `agent.rs:37` 每次 run 新建 Logger ⇒
+- 成功轮：`TaskResult` → `end_timer()` → `Drop` 静默
+- 失败轮：退出 `run()` 时 `Drop` **当轮**打「未正常结束，启动于 <本轮起点>」，时机与文件都对
+- 时间戳每轮从 `[+0.000s]` 重来，靠 `task()` 的分节头区分轮次
 
-**这是「读日志的人想知道什么」的问题，不是代码问题。** 暂定：Logger 留在 `run()`，等日志出现第二个消费者再定。
+此前记的「Drop 会把提示拖到会话结束」只在**把 Logger 提到会话级**时才成立 ⇒ 不做。日志出现第二个消费者（TUI）时再谈。
 
 ### 3.6 现在不为流式 / TUI 预先设计数据结构
 
@@ -235,17 +267,18 @@ client / messages / tools / tool_exec        // 只这四个
 
 | # | 内容 | 触发条件 | 状态 |
 | --- | --- | --- | --- |
-| 1 | **REPL 回路**（`plan_tui.md` 方案 D，≈15 行）+ `Agent` 抽象 | 无（阶段 1 剩余） | ⬜ |
-| 2 | `Agent<'a, C>` + `clear_tmp` 进 `new()` | 随 #1 | ⬜ 设计已定稿（§3） |
+| 1 | **REPL 回路**（`/` 分流 · 大小写 · 未知命令不执行 · 空行提示 · `/retry` `/reset` `/q`） | — | ✅ |
+| 2 | `Agent<'a, C>` + `clear_tmp` 进 `new()` | — | ✅ |
 | 3 | 分支 D 两条 `bail` 用例（`choices` 空 / 非 assistant） | 无（便宜，真零覆盖） | ⬜ |
 | 4 | `RunReport.final_answer: Option<String>` | 出现第一个「不打印全流程、只要最终答案」的消费者（`src/bin/eval.rs` / 管道） | ⬜ 不做 |
 | 5 | `length` 的两种成因（输出上限 vs 上下文溢出） | 先能发出 `max_tokens`，否则判据不成立 | ⬜ 不做 |
 | 6 | 自动压缩重试 | 阶段 2 的 turn 分组 + 边界选择落地后 | ⬜ 不做 |
 | 7 | 「外部判据决定继续」 | 出现「模型自称完成但机械判据没过」的实际案例 | ⬜ 不做 |
-| 8 | `Logger` 归属与时间戳语义 | 日志出现第二个消费者 | ⬜ 待定（§3.5） |
-| 9 | `Logger::Drop`（`log.rs:144`）的「未正常结束」在 REPL 下会失真：失败轮的 `start_at` 被下一轮 `task()` → `start_timer()`（`log.rs:66`）无条件覆盖 ⇒ 不是「晚响」而是：① 后续轮次成功时**根本不响** ② 只有「最后一轮失败」才响，且「启动于」已是最后一轮起点 ③ 失败轮在日志文件里没有任何 error 记录（错误只走 stderr）。**单次 run 下语义正确，不是 bug** | REPL 落地时在收尾处统一（Ok/Err 都记 `TaskResult`），不是在 `log.rs` 里改 | ⬜ |
+| 8 | `Logger` 归属与时间戳语义 | 日志出现第二个消费者（TUI） | ✅ 定稿：留在 `run()` 内（§3.5） |
+| 9 | `Logger::Drop`（`log.rs:142`）的「未正常结束」在 REPL 下会失真：失败轮的 `start_at` 被下一轮 `task()` → `start_timer()`（`log.rs:66`）无条件覆盖 ⇒ 不是「晚响」而是：① 后续轮次成功时**根本不响** ② 只有「最后一轮失败」才响，且「启动于」已是最后一轮起点 ③ 失败轮在日志文件里没有任何 error 记录（错误只走 stderr）。**单次 run 下语义正确，不是 bug** | — | ✅ 定：Logger 留在 `run()` 内 ⇒ **该失真不发生**（§3.5） |
 | 10 | **阶段 2 主判据修正**：真跑 `cached 72960 / prompt 76679 = 95%` ⇒ 裁剪收益主要是「防溢出」不是「省钱」；主判据用「是否逼近上限 / 是否 400」，token 降幅降为副判据 | 阶段 2 开始前 | ⬜ |
 | 11 | 工具调用前的人工确认（approval）。**形状已定**：`run()` 收**参数化策略**（`&mut dyn FnMut(&ToolCall) -> Decision`，默认全允许），**绝不在 lib 里读 stdin** —— 否则 `examples/check_new.rs` / 将来 `eval` 的无人值守跑不了。与循环**不冲突**：确认发生在 `tool_calls` 分支、`tool_exec.run` **之前**，是可预期的同步点；冲突的是「中断」（`select!` + `AbortHandle`，阶段 3） | ① `Agent` 首次指向真实项目目录（非 `scratch/`）② 或加入破坏性工具（删除/重命名/git 写操作）。当前：单用户本地 + 沙箱 + `ALLOW_CMD` 白名单，不缺 | ⬜ 不做 |
+| 12 | per-step usage 日志（`LogKind::Usage` 变体） | 阶段 2 第 0 步先试 `r.usage.iter().flatten().map(\|u\| u.prompt_tokens).max()`（峰值一行可得，不改库）；只有当需要「峰值出现在哪一步、那一步在干什么」时，才给 `log.rs` 加变体 | ⬜ 不做 |
 
 ---
 
@@ -277,7 +310,7 @@ cargo test -- --list                                          # 用例清单：t
 
 | 日期 | 变更 |
 | --- | --- |
-| 2026-11-20 | `check_new` 移入 `examples/`（库不再有 `println!`）；日志改一会话一文件 `log::session_log_path()`；`Logger.start_wall` 由 `SystemTime` 换 `DateTime<Utc>`（少两次转换 + 去掉 `From<SystemTime>` 内部 `unwrap`） |
-| 2026-11-20 | §1.5 补入真跑验收实测（16 步 / 21 次 / 82430 tok / cached 95%）与阶段 2 主判据修正；`check_new` 移入 `examples/`（库不再有 `println!`）；日志改一会话一文件；`Logger.start_wall` 由 `SystemTime` 换 `DateTime<Utc>` |
+| 2026-12-04 | **阶段 1 结账**：`Agent<'a, C>` 落地 + REPL 回路（`main.rs` 79 行）；新增「历史形状不变量」（失败回滚），§3.5 `Logger` 归属定稿（留在 `run()` 内）；§1.6 多轮实测（5 轮，`cached` 0→11776）、§1.7 平台坑（Windows Ctrl-D 非 EOF、Ctrl-C `0xc000013a`、裸 `File` 不丢尾部、未知命令曾被执行）；判据：阶段 1 全部 ✅ |
+| 2026-11-20 | `check_new` 移入 `examples/`（库不再有 `println!`）；日志改一会话一文件 `log::session_log_path()`；`Logger.start_wall` 由 `SystemTime` 换 `DateTime<Utc>`（少两次转换 + 去掉 `From<SystemTime>` 内部 `unwrap`）；§1.5 补入真跑验收实测（16 步 / 21 次 / 82430 tok / cached 95%）与阶段 2 主判据修正 |
 | 2026-11-12 | §3.6 补入「不为流式 / TUI 预先设计数据结构」的判据与两类改动清单 |
 | 2026-11-12 | 建立。阶段 1 结账（`Usage` / `RunReport` / 假 client 8 条 / 截断处理 / `messages.push` 修 bug），`Agent<'a, C>` 设计定稿 + pi／opencode 对照结论入档 |

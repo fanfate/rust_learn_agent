@@ -40,6 +40,20 @@ impl<'a, C: LlmClient> Agent<'a, C> {
         max_steps: usize,
         sink: &LogSink<'_>,
     ) -> anyhow::Result<RunReport> {
+        let mark = self.messages.len();
+        let r = self.run_inner(task, max_steps, sink).await;
+        if r.is_err() {
+            self.messages.truncate(mark);
+        }
+        r
+    }
+
+    async fn run_inner(
+        &mut self,
+        task: &str,
+        max_steps: usize,
+        sink: &LogSink<'_>,
+    ) -> anyhow::Result<RunReport> {
         let user_task = Message::User {
             content: task.to_string(),
         };
@@ -166,6 +180,10 @@ impl<'a, C: LlmClient> Agent<'a, C> {
         logger.record(LogKind::TaskResult, &run_report.total_info());
         Ok(run_report)
     }
+
+    pub fn reset(&mut self) {
+        self.messages.truncate(1);
+    }
 }
 
 pub async fn run_agent<C: LlmClient>(
@@ -181,7 +199,7 @@ pub async fn run_agent<C: LlmClient>(
 }
 
 impl RunReport {
-    fn total_info(&self) -> String {
+    pub fn total_info(&self) -> String {
         let is_truncated = self.finish_reason.as_deref() == Some("length");
         let task_res = if self.finished && !is_truncated {
             format!("输出结束。步数 {} 步。", self.steps)

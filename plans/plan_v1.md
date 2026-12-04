@@ -61,6 +61,8 @@
 
 ## 5. 阶段 1 · 可观测 + 可重复
 
+> ✅ **结账（2026-12-04）**：三件全部落地 —— `Usage`/`RunReport` · 假 client 8 条用例 · REPL（`main.rs` 79 行）+ `Agent<'a, C>` 抽象。基线 54 passed / clippy 0 / fmt clean。实测数据与定稿理由见 `plan_v1_1.md`。
+
 > **重定义（2026-11-11）**：原为“尺子（eval）”。eval 只为回答“改 prompt 变好还是变坏”，而**优化 prompt 不是本项目的学习目标**（随便找个成熟 agent 都能做）；且它的三个前提（固定采样 / 稳定任务集 / 每任务干净 root）现在一条都没有 ⇒ eval 移入 §9，阶段 1 换成三件贴学习目标的活。
 
 | # | 事项 | 为什么在这个位置 |
@@ -142,3 +144,4 @@
 |---|---|
 | 2026-11-02 | 建立大纲。依据：`plan.md` §二/§五 + `v0.5-breakpoints.md`（V0.5 结账，#5 移入 V1） |
 | 2026-11-11 | 阶段 0 结账（43 passed / clippy 0 warning）；**阶段 1 重定义**：`尺子(eval)` → `可观测 + 可重复`（`Usage`/`RunReport` · 假 client 三分支 · REPL）。理由：优化 prompt 不是本项目学习目标，且固定采样/稳定任务集/干净 root 三前提均无 ⇒ eval 移入 §9 并给触发条件；判据 1 改为「没有**机械**判据不动剪刀」 |
+| 2026-12-04 | **阶段 1 结账**（54 passed / clippy 0 / fmt clean）：`Usage`/`RunReport` · 假 client 8 条 · `Agent<'a, C>` + REPL。阶段 2 主判据修正：真跑 `cached/prompt = 95%` ⇒ 主判据用「是否逼近上限 / 是否 400」，token 降幅降为副判据 |
