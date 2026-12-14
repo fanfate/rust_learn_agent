@@ -5,7 +5,7 @@ use crate::{
     model::{ChatRequest, ChatResponse, Message, WireTool},
 };
 
-pub struct OpencodeGoClient {
+pub struct OpenAiCompatibleClient {
     pub session_id: String,
     chat_url: String,
     default_model: String,
@@ -13,9 +13,9 @@ pub struct OpencodeGoClient {
     client: reqwest::Client,
 }
 
-impl Debug for OpencodeGoClient {
+impl Debug for OpenAiCompatibleClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("OpencodeGoClient")
+        f.debug_struct("OpenAiCompatibleClient")
             .field("session_id", &self.session_id)
             .field("chat_url", &self.chat_url)
             .field("default_model", &self.default_model)
@@ -25,7 +25,7 @@ impl Debug for OpencodeGoClient {
     }
 }
 
-impl OpencodeGoClient {
+impl OpenAiCompatibleClient {
     pub fn new(session_id: &str, config: &Config) -> anyhow::Result<Self> {
         Ok(Self {
             session_id: session_id.to_string(),
@@ -52,7 +52,7 @@ pub trait LlmClient {
     ) -> impl Future<Output = anyhow::Result<ChatResponse>> + Send;
 }
 
-impl LlmClient for OpencodeGoClient {
+impl LlmClient for OpenAiCompatibleClient {
     async fn chat(
         &mut self,
         messages: &[Message],

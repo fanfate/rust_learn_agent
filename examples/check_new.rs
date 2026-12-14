@@ -1,18 +1,18 @@
 use my_agent::agent::run_agent;
 use my_agent::config::Config;
-use my_agent::llm::OpencodeGoClient;
-use my_agent::log::{LogSink, session_log_path};
+use my_agent::llm::OpenAiCompatibleClient;
+use my_agent::log::{LogSink, session_id, session_log_path};
 use std::path::Path;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let config: Config = Config::from_env()?;
     println!("LLM config : {:?}", config);
-    let mut client = OpencodeGoClient::new("v1-session", &config)?;
 
-    // let logger_config = LogSink::File("data/run.log");
+    let log_id = session_id();
+    let mut client = OpenAiCompatibleClient::new(&log_id, &config)?;
 
-    let log_path = session_log_path();
+    let log_path = session_log_path(&log_id);
     let logger_config = LogSink::File(&log_path);
     check_new(&mut client, &logger_config, &config.sandbox_root).await?;
 
@@ -20,7 +20,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn check_new(
-    client: &mut OpencodeGoClient,
+    client: &mut OpenAiCompatibleClient,
     logger_config: &LogSink<'_>,
     sandbox_root: &Path,
 ) -> anyhow::Result<()> {

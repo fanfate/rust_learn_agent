@@ -155,9 +155,10 @@ impl Drop for Logger {
     }
 }
 
-pub fn session_log_path() -> String {
-    format!(
-        "data/session-{}.log",
-        Utc::now().format("%Y%m%d-%H%M%S%.3f")
-    )
+pub fn session_id() -> String {
+    format!("session-{}", Utc::now().format("%Y%m%d-%H%M%S%.3f"))
+}
+
+pub fn session_log_path(id: &str) -> String {
+    format!("data/{}.log", id)
 }

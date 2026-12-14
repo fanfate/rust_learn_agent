@@ -3,18 +3,20 @@ use std::io::Write;
 use my_agent::{
     agent::Agent,
     config::Config,
-    llm::OpencodeGoClient,
-    log::{LogSink, session_log_path},
+    llm::OpenAiCompatibleClient,
+    log::{LogSink, session_id, session_log_path},
 };
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let config: Config = Config::from_env()?;
     println!("LLM config : {:?}", config);
-    let mut client = OpencodeGoClient::new("v1-session", &config)?;
+
+    let log_id = session_id();
+    let mut client = OpenAiCompatibleClient::new(&log_id, &config)?;
     let mut agent = Agent::new(&mut client, &config.sandbox_root)?;
 
-    let log_path = session_log_path();
+    let log_path = session_log_path(&log_id);
     let logger_config = LogSink::File(&log_path);
 
     const MAX_STEPS: usize = 50;
@@ -23,7 +25,7 @@ async fn main() -> anyhow::Result<()> {
 }
 
 async fn repl(
-    agent: &mut Agent<'_, OpencodeGoClient>,
+    agent: &mut Agent<'_, OpenAiCompatibleClient>,
     sink: &LogSink<'_>,
     max_steps: usize,
 ) -> anyhow::Result<()> {
